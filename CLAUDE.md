@@ -59,7 +59,7 @@ The `OrisunClient` class uses a builder pattern (`OrisunClient.newBuilder()`) wi
 
 **Request Validation (`RequestValidator.java`)**
 - Validates all requests before sending to server
-- Checks for required fields, UUID formats, and logical constraints
+- Checks for required fields and logical constraints
 - Throws `OrisunException` with detailed context for validation failures
 
 **Error Handling**
@@ -145,7 +145,7 @@ Tests use in-process gRPC servers with mock implementations (`OrisunClientTest.j
 
 ## Dependencies
 
-- gRPC 1.75.0 (protobuf, stub, netty-shaded, testing, inprocess)
+- gRPC 1.86.0 (protobuf, stub, netty-shaded, testing, inprocess)
 - Protobuf 4.28.2
 - JUnit 5.10.1 for testing
 - javax.annotation-api 1.3.2
@@ -168,7 +168,6 @@ try (OrisunClient client = OrisunClient.newBuilder()
 Eventstore.SaveEventsRequest request = Eventstore.SaveEventsRequest.newBuilder()
     .setBoundary("boundary-name")
     .addEvents(Eventstore.EventToSave.newBuilder()
-        .setEventId(UUID.randomUUID().toString())
         .setEventType("EventType")
         .setData("{\"data\":\"value\"}")
         .build())

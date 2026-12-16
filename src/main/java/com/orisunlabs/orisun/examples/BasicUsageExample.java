@@ -5,7 +5,6 @@ import com.orisunlabs.orisun.client.DefaultLogger;
 import com.orisunlabs.orisun.client.EventSubscription;
 import com.orisun.eventstore.Eventstore;
 
-import java.util.UUID;
 
 /**
  * Basic usage example for Orisun Java Client
@@ -55,13 +54,11 @@ public class BasicUsageExample {
         Eventstore.SaveEventsV2Request request = Eventstore.SaveEventsV2Request.newBuilder()
                 .setBoundary(boundary)
                 .addEvents(Eventstore.EventToSave.newBuilder()
-                        .setEventId(UUID.randomUUID().toString())
                         .setEventType("UserCreated")
                         .setData("{\"userId\":\"user-123\",\"email\":\"john.doe@example.com\",\"name\":\"John Doe\"}")
                         .setMetadata("{\"source\":\"user-service\",\"version\":\"1.0\"}")
                         .build())
                 .addEvents(Eventstore.EventToSave.newBuilder()
-                        .setEventId(UUID.randomUUID().toString())
                         .setEventType("UserEmailUpdated")
                         .setData("{\"userId\":\"user-123\",\"oldEmail\":\"john.doe@example.com\",\"newEmail\":\"john.doe@newdomain.com\"}")
                         .setMetadata("{\"source\":\"user-service\",\"version\":\"1.0\"}")
@@ -87,7 +84,8 @@ public class BasicUsageExample {
         for (int i = 0; i < response.getEventsCount(); i++) {
             Eventstore.Event event = response.getEvents(i);
             System.out.println("    Event " + (i + 1) + ":");
-            System.out.println("    ID: " + event.getEventId());
+            System.out.println("    Position: " + event.getPosition().getCommitPosition()
+                    + "/" + event.getPosition().getPreparePosition());
             System.out.println("    Type: " + event.getEventType());
             System.out.println("    Data: " + event.getData());
             System.out.println("    Created: " + event.getDateCreated());
