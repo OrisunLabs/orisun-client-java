@@ -5,7 +5,6 @@ import com.orisunlabs.orisun.client.DefaultLogger;
 import com.orisunlabs.orisun.client.EventSubscription;
 import com.orisun.eventstore.Eventstore;
 
-import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -161,7 +160,6 @@ public class IntegrationExample {
 
     private static Eventstore.EventToSave createOrderCreatedEvent() {
         return Eventstore.EventToSave.newBuilder()
-                .setEventId(UUID.randomUUID().toString())
                 .setEventType("OrderCreated")
                 .setData("{\"orderId\":\"order-123\",\"customerId\":\"customer-456\",\"items\":[{\"productId\":\"prod-1\",\"quantity\":2,\"price\":29.99}],\"totalAmount\":59.98}")
                 .setMetadata("{\"source\":\"order-service\",\"correlationId\":\"corr-" + System.currentTimeMillis() + "\"}")
@@ -170,7 +168,6 @@ public class IntegrationExample {
 
     private static Eventstore.EventToSave createPaymentProcessedEvent() {
         return Eventstore.EventToSave.newBuilder()
-                .setEventId(UUID.randomUUID().toString())
                 .setEventType("PaymentProcessed")
                 .setData("{\"orderId\":\"order-123\",\"paymentId\":\"payment-789\",\"amount\":59.98,\"method\":\"credit_card\",\"status\":\"completed\"}")
                 .setMetadata("{\"source\":\"payment-service\",\"correlationId\":\"corr-" + System.currentTimeMillis() + "\"}")
@@ -179,7 +176,6 @@ public class IntegrationExample {
 
     private static Eventstore.EventToSave createOrderShippedEvent() {
         return Eventstore.EventToSave.newBuilder()
-                .setEventId(UUID.randomUUID().toString())
                 .setEventType("OrderShipped")
                 .setData("{\"orderId\":\"order-123\",\"trackingNumber\":\"TRK123456\",\"carrier\":\"FastShip\",\"estimatedDelivery\":\"2024-01-30T00:00:00Z\"}")
                 .setMetadata("{\"source\":\"shipping-service\",\"correlationId\":\"corr-" + System.currentTimeMillis() + "\"}")
@@ -188,7 +184,6 @@ public class IntegrationExample {
 
     private static Eventstore.EventToSave createOrderDeliveredEvent() {
         return Eventstore.EventToSave.newBuilder()
-                .setEventId(UUID.randomUUID().toString())
                 .setEventType("OrderDelivered")
                 .setData("{\"orderId\":\"order-123\",\"deliveredAt\":\"2024-01-29T15:30:00Z\",\"signedBy\":\"John Doe\"}")
                 .setMetadata("{\"source\":\"delivery-service\",\"correlationId\":\"corr-" + System.currentTimeMillis() + "\"}")

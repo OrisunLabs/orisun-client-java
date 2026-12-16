@@ -154,7 +154,6 @@ git submodule update --remote protos
 ```java
 import com.orisunlabs.orisun.client.OrisunClient;
 import com.orisun.eventstore.Eventstore;
-import java.util.UUID;
 
 // Create a client
 try (OrisunClient client = OrisunClient.newBuilder()
@@ -166,7 +165,6 @@ try (OrisunClient client = OrisunClient.newBuilder()
     Eventstore.SaveEventsRequest request = Eventstore.SaveEventsRequest.newBuilder()
         .setBoundary("users")
         .addEvents(Eventstore.EventToSave.newBuilder()
-            .setEventId(UUID.randomUUID().toString())
             .setEventType("UserCreated")
             .setData("{\"userId\":\"user-123\",\"email\":\"john@example.com\"}")
             .build())

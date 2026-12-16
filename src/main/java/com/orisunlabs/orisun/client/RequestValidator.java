@@ -3,7 +3,6 @@ package com.orisunlabs.orisun.client;
 import com.orisun.eventstore.Eventstore;
 
 import java.util.List;
-import java.util.UUID;
 
 /**
  * Utility class for validating requests before sending to the server
@@ -104,24 +103,6 @@ public class RequestValidator {
             int index,
             String boundary,
             String operation) {
-        if (event.getEventId() == null || event.getEventId().trim().isEmpty()) {
-            throw new OrisunException("Event at index " + index + " is missing eventId")
-                    .addContext("operation", operation)
-                    .addContext("eventIndex", index)
-                    .addContext("boundary", boundary);
-        }
-
-        // Validate UUID format
-        try {
-            UUID.fromString(event.getEventId());
-        } catch (IllegalArgumentException e) {
-            throw new OrisunException("Event at index " + index + " has invalid eventId format")
-                    .addContext("operation", operation)
-                    .addContext("eventIndex", index)
-                    .addContext("eventId", event.getEventId())
-                    .addContext("boundary", boundary);
-        }
-
         if (event.getEventType() == null || event.getEventType().trim().isEmpty()) {
             throw new OrisunException("Event at index " + index + " is missing eventType")
                     .addContext("operation", operation)

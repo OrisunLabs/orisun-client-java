@@ -14,7 +14,6 @@ import org.junit.jupiter.api.Test;
 import java.net.ServerSocket;
 import java.time.Instant;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -68,7 +67,7 @@ class OrisunClientTest {
         mockService.setNextWriteResult(Eventstore.WriteResult.newBuilder().setWriteId(context.getWriteId())
                 .setLogPosition(position).build());
         var saved = client.saveEventsV2(Eventstore.SaveEventsV2Request.newBuilder().setBoundary("orders")
-                .addEvents(Eventstore.EventToSave.newBuilder().setEventId(UUID.randomUUID().toString())
+                .addEvents(Eventstore.EventToSave.newBuilder()
                         .setEventType("Created").setData("{}"))
                 .addAllConsistency(context.getConsistencyList()).build());
         assertEquals(context.getWriteId(), saved.getWriteId());
@@ -111,12 +110,10 @@ class OrisunClientTest {
     @Test
     void testSaveEvents() throws Exception {
         // Prepare test data
-        String eventId = UUID.randomUUID().toString();
         Eventstore.SaveEventsRequest request = Eventstore.SaveEventsRequest.newBuilder()
                 .setBoundary("users")
                 .addEvents(Eventstore.EventToSave
                         .newBuilder()
-                        .setEventId(eventId)
                         .setEventType("UserCreated")
                         .setData("{\"username\":\"test\"}")
                         .build())
@@ -162,7 +159,6 @@ class OrisunClientTest {
         Eventstore.SaveEventsV2Request request = Eventstore.SaveEventsV2Request.newBuilder()
                 .setBoundary("shipping")
                 .addEvents(Eventstore.EventToSave.newBuilder()
-                        .setEventId(UUID.randomUUID().toString())
                         .setEventType("ShipmentDispatched")
                         .setData("{\"shipmentId\":\"shipment-9\"}")
                         .build())
@@ -194,7 +190,6 @@ class OrisunClientTest {
         Eventstore.SaveEventsV2Request request = Eventstore.SaveEventsV2Request.newBuilder()
                 .setBoundary("shipping")
                 .addEvents(Eventstore.EventToSave.newBuilder()
-                        .setEventId(UUID.randomUUID().toString())
                         .setEventType("ShipmentDispatched")
                         .setData("{}"))
                 .addConsistency(Eventstore.ConsistencyObservation.newBuilder())
@@ -207,12 +202,10 @@ class OrisunClientTest {
     @Test
     void testSaveEventsAsync() throws Exception {
         // Prepare test data
-        String eventId = UUID.randomUUID().toString();
         Eventstore.SaveEventsV2Request request = Eventstore.SaveEventsV2Request.newBuilder()
                 .setBoundary("users")
                 .addEvents(Eventstore.EventToSave
                         .newBuilder()
-                        .setEventId(eventId)
                         .setEventType("UserCreated")
                         .setData("{\"username\":\"test\"}")
                         .build()
@@ -259,7 +252,6 @@ class OrisunClientTest {
                 .addResults(Eventstore.LatestCriterionResult.newBuilder()
                         .setCriterion(request.getCriteria(0))
                         .setEvent(Eventstore.Event.newBuilder()
-                                .setEventId(UUID.randomUUID().toString())
                                 .setEventType("MoneyCredited")
                                 .setData("{\"account_id\":\"acct-1\",\"balance\":100}")
                                 .setPosition(Eventstore.Position.newBuilder()
@@ -362,7 +354,6 @@ class OrisunClientTest {
             // Simulate server sending an event
             mockService.sendEvent(
                     Eventstore.Event.newBuilder()
-                            .setEventId(UUID.randomUUID().toString())
                             .setEventType("UserCreated")
                             .setData("{\"username\":\"test\"}")
                             .build());
@@ -543,7 +534,6 @@ class OrisunClientTest {
             this.eventObserver = responseObserver;
             responseObserver.onNext(
                     Eventstore.Event.newBuilder()
-                            .setEventId(UUID.randomUUID().toString())
                             .setEventType("UserCreated")
                             .setData("{\"username\":\"test\"}")
                             .setMetadata("{\"foo\":\"bar\"}")
@@ -561,7 +551,6 @@ class OrisunClientTest {
                             .newBuilder()
                             .addEvents(
                                     Eventstore.Event.newBuilder()
-                                            .setEventId(UUID.randomUUID().toString())
                                             .setEventType("UserCreated")
                                             .setData("{\"username\":\"test\"}")
                                             .setMetadata("{\"foo\":\"bar\"}")
