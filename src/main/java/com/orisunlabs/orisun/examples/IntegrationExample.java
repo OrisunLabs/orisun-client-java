@@ -18,7 +18,6 @@ public class IntegrationExample {
 
         try (OrisunClient client = OrisunClient.newBuilder()
                 .withServer("localhost", 5005)
-                .withBasicAuth("admin", "changeit")
                 .withLogging(true)
                 .withLogLevel(DefaultLogger.LogLevel.INFO)
                 .withKeepAliveTime(30000)
