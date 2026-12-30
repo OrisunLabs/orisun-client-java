@@ -15,10 +15,7 @@ public class OrisunClient implements AutoCloseable {
     private final EventStoreGrpc.EventStoreStub asyncStub;
     private final int defaultTimeoutSeconds;
     private final Logger logger;
-    private final TokenCache tokenCache;
     private final boolean disposed = false;
-    private final String username;
-    private final String password;
 
     public static class Builder {
         private static final int DEFAULT_MAX_INBOUND_MESSAGE_SIZE = 100 * 1024 * 1024;
@@ -29,8 +26,6 @@ public class OrisunClient implements AutoCloseable {
         private boolean useTls = false;
         private ManagedChannel channel;
         private String loadBalancingPolicy = "round_robin";
-        private String username;
-        private String password;
         private Logger logger;
         private boolean enableLogging = false;
         private DefaultLogger.LogLevel logLevel = DefaultLogger.LogLevel.INFO;
@@ -98,13 +93,6 @@ public class OrisunClient implements AutoCloseable {
             return this;
         }
 
-        // Add authentication methods
-        public Builder withBasicAuth(String username, String password) {
-            this.username = username;
-            this.password = password;
-            return this;
-        }
-
         // Add logging methods
         public Builder withLogger(Logger logger) {
             this.logger = logger;
@@ -162,9 +150,6 @@ public class OrisunClient implements AutoCloseable {
             } else
                 clientLogger = Objects.requireNonNullElseGet(logger,
                         () -> new DefaultLogger(DefaultLogger.LogLevel.WARN));
-
-            // Initialize token cache
-            TokenCache clientTokenCache = new TokenCache(clientLogger);
 
             if (this.channel == null) {
                 ManagedChannelBuilder<?> channelBuilder;
@@ -257,62 +242,11 @@ public class OrisunClient implements AutoCloseable {
                             .maxInboundMessageSize(maxInboundMessageSize);
                     applyNettyTransportDefaults(channelBuilder);
 
-                    channelBuilder.intercept(new ClientInterceptor() {
-                        @Override
-                        public <ReqT, RespT> ClientCall<ReqT, RespT> interceptCall(
-                                MethodDescriptor<ReqT, RespT> method, CallOptions callOptions, Channel next) {
-
-                            return new ForwardingClientCall.SimpleForwardingClientCall<>(
-                                    next.newCall(method, callOptions)) {
-
-                                @Override
-                                public void start(Listener<RespT> responseListener, Metadata headers) {
-                                    final var metadata = clientTokenCache.createAuthMetadata(() ->
-                                            username != null && password != null ? "Basic " + java.util.Base64.getEncoder()
-                                                    .encodeToString((username + ":" + password).getBytes()) : null);
-                                    // Copy metadata from our prepared metadata
-                                    metadata.keys().forEach(key -> {
-                                        for (String value : Objects.requireNonNull(metadata
-                                                .getAll(Metadata.Key.of(key, Metadata.ASCII_STRING_MARSHALLER)))) {
-                                            headers.put(Metadata.Key.of(key, Metadata.ASCII_STRING_MARSHALLER), value);
-                                        }
-                                    });
-                                    super.start(new Listener<>() {
-                                                    @Override
-                                                    public void onHeaders(Metadata headers) {
-                                                        // Extract and cache token from response headers
-                                                        clientTokenCache.extractAndCacheToken(headers);
-
-                                                        responseListener.onHeaders(headers);
-                                                    }
-
-                                                    @Override
-                                                    public void onMessage(RespT message) {
-                                                        responseListener.onMessage(message);
-                                                    }
-
-                                                    @Override
-                                                    public void onClose(Status status, Metadata trailers) {
-                                                        responseListener.onClose(status, trailers);
-                                                    }
-
-                                                    @Override
-                                                    public void onReady() {
-                                                        responseListener.onReady();
-                                                    }
-                                                },
-                                            headers
-                                    );
-                                }
-                            };
-                        }
-                    });
-
                     this.channel = channelBuilder.build();
                 }
             }
 
-            return new OrisunClient(this.channel, timeoutSeconds, clientLogger, clientTokenCache, username, password);
+            return new OrisunClient(this.channel, timeoutSeconds, clientLogger);
         }
 
         private String createTargetString(List<ServerAddress> servers) {
@@ -358,14 +292,10 @@ public class OrisunClient implements AutoCloseable {
         return new Builder();
     }
 
-    private OrisunClient(ManagedChannel channel, int timeoutSeconds, Logger logger, TokenCache tokenCache,
-                         String username, String password) {
+    private OrisunClient(ManagedChannel channel, int timeoutSeconds, Logger logger) {
         this.channel = channel;
         this.defaultTimeoutSeconds = timeoutSeconds;
         this.logger = logger;
-        this.tokenCache = tokenCache;
-        this.username = username;
-        this.password = password;
         this.blockingStub = EventStoreGrpc.newBlockingStub(channel);
         this.asyncStub = EventStoreGrpc.newStub(channel);
 
@@ -623,8 +553,7 @@ public class OrisunClient implements AutoCloseable {
         logger.debug("Subscribing to events in boundary '{}' with subscriber '{}'",
                 request.getBoundary(), request.getSubscriberName());
 
-        return new EventSubscription(asyncStub, request, handler, defaultTimeoutSeconds, logger, tokenCache, username,
-                password);
+        return new EventSubscription(asyncStub, request, handler, defaultTimeoutSeconds, logger);
     }
 
     /**

@@ -8,7 +8,7 @@ This is the Java client for the Orisun Event Store - a gRPC-based event sourcing
 
 The project includes two main clients:
 - **OrisunClient** - For event store operations (save, read, subscribe to events)
-- **AdminClient** - For user management and administrative operations
+- **AdminClient** - For boundary management and administrative operations
 
 ## Build and Development Commands
 
@@ -52,11 +52,6 @@ The `OrisunClient` class uses a builder pattern (`OrisunClient.newBuilder()`) wi
 - Implements `AutoCloseable` for proper resource cleanup
 - Supports single-server, multi-server, DNS-based, and static-based load balancing
 
-**Authentication Flow**
-- `TokenCache` - Manages authentication tokens, extracting tokens from response headers (`x-auth-token`) and caching them for reuse
-- Falls back to Basic Authentication when no token is cached
-- Authentication is applied via gRPC interceptors that inject metadata into requests
-
 **Request Validation (`RequestValidator.java`)**
 - Validates all requests before sending to server
 - Checks for required fields and logical constraints
@@ -70,7 +65,6 @@ The `OrisunClient` class uses a builder pattern (`OrisunClient.newBuilder()`) wi
 - Manages streaming subscriptions to events
 - Uses `EventHandler` interface for callbacks (onEvent, onError, onCompleted)
 - Implements `AutoCloseable` for cleanup
-- Handles authentication for streaming connections
 
 **Logging (`Logger.java`, `DefaultLogger.java`)**
 - Pluggable logging interface
@@ -82,7 +76,7 @@ The `OrisunClient` class uses a builder pattern (`OrisunClient.newBuilder()`) wi
 The `AdminClient` class mirrors the architecture of `OrisunClient` but focuses on administrative operations:
 
 **Core Admin Client (`AdminClient.java`)**
-- Entry point for user management and admin operations
+- Entry point for boundary management and admin operations
 - Implements synchronous methods for all admin RPCs
 - Uses gRPC blocking stubs for all operations
 - Implements `AutoCloseable` for proper resource cleanup
@@ -90,19 +84,16 @@ The `AdminClient` class mirrors the architecture of `OrisunClient` but focuses o
 
 **Admin Request Validation (`AdminRequestValidator.java`)**
 - Validates admin-specific requests before sending to server
-- Checks for password requirements (minimum 8 characters)
-- Validates UUID formats for user IDs
-- Ensures new passwords differ from current passwords
+- Checks boundary names and placements
 - Throws `OrisunException` with detailed context for validation failures
 
 **Supported Admin Operations:**
-- **User Management**: `createUser`, `deleteUser`, `changePassword`, `listUsers`
-- **Authentication**: `validateCredentials`
-- **Statistics**: `getUserCount`, `getEventCount`
+- **Boundaries**: `createBoundary`, `listBoundaries`, `getBoundary`
+- **Statistics**: `getEventCount`
 
 Index management is exposed on `OrisunClient` through the EventStore service.
 
-Both clients share the same authentication flow, token caching mechanism, and connection management patterns.
+Both clients share the same connection management patterns. The server does not authenticate requests; access control is the network or mutual TLS.
 
 ### gRPC Integration
 The client uses generated gRPC code from Protocol Buffer definitions:
@@ -130,16 +121,12 @@ Tests use in-process gRPC servers with mock implementations (`OrisunClientTest.j
 ## Key Design Patterns
 
 1. **Builder Pattern** - Used extensively in `OrisunClient.Builder` for configuration
-2. **Interceptor Pattern** - gRPC interceptors inject authentication and handle token extraction
-3. **Observer Pattern** - `StreamObserver` for async operations and event subscriptions
-4. **Validation Pattern** - `RequestValidator` performs pre-request validation
-5. **Resource Management** - Both `OrisunClient` and `EventSubscription` implement `AutoCloseable`
+2. **Observer Pattern** - `StreamObserver` for async operations and event subscriptions
+3. **Validation Pattern** - `RequestValidator` performs pre-request validation
+4. **Resource Management** - Both `OrisunClient` and `EventSubscription` implement `AutoCloseable`
 
 ## Important Implementation Notes
 
-- **Token Caching**: The `TokenCache` automatically extracts tokens from response headers and reuses them for subsequent requests, reducing authentication overhead
-- **Concurrency**: Uses `AtomicReference` for thread-safe token caching
-- **Metadata Handling**: Authentication metadata is copied carefully through interceptor chains to avoid loss
 - **Resource Cleanup**: Always use try-with-resources or explicitly call `close()` on both client and subscription objects
 - **Error Context**: Exceptions include context maps with operation names, boundaries, and other debugging information
 
@@ -156,7 +143,6 @@ Tests use in-process gRPC servers with mock implementations (`OrisunClientTest.j
 ```java
 try (OrisunClient client = OrisunClient.newBuilder()
     .withServer("localhost", 5005)
-    .withBasicAuth("username", "password")
     .withTimeout(30)
     .build()) {
     // Use client
@@ -190,48 +176,14 @@ EventSubscription subscription = client.subscribeToEvents(request,
 ```java
 try (AdminClient adminClient = AdminClient.newBuilder()
     .withServer("localhost", 5005)
-    .withBasicAuth("admin", "adminpassword")
     .withTimeout(30)
     .build()) {
     // Use admin client
 }
 ```
 
-**Creating a user:**
-```java
-CreateUserRequest request = CreateUserRequest.newBuilder()
-    .setName("John Doe")
-    .setUsername("johndoe")
-    .setPassword("securePassword123")
-    .addRoles("user")
-    .addRoles("admin")
-    .build();
-AdminUser user = adminClient.createUser(request);
-```
-
-**Listing users:**
-```java
-List<AdminUser> users = adminClient.listUsers();
-for (AdminUser user : users) {
-    System.out.println("User: " + user.getUsername());
-}
-```
-
-**Validating credentials:**
-```java
-ValidateCredentialsRequest request = ValidateCredentialsRequest.newBuilder()
-    .setUsername("johndoe")
-    .setPassword("securePassword123")
-    .build();
-ValidateCredentialsResponse response = adminClient.validateCredentials(request);
-if (response.getSuccess()) {
-    System.out.println("Valid credentials for: " + response.getUser().getName());
-}
-```
-
 **Getting statistics:**
 ```java
-long userCount = adminClient.getUserCount();
 long eventCount = adminClient.getEventCount("users-boundary");
 ```
 
