@@ -5,6 +5,7 @@ import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import io.grpc.stub.StreamObserver;
 import com.orisun.eventstore.*;
 
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CompletableFuture;
@@ -358,11 +359,17 @@ public class OrisunClient implements AutoCloseable {
         context.put("statusDescription", e.getStatus().getDescription());
 
         if (e.getStatus().getCode() == Status.Code.ALREADY_EXISTS) {
-            final var versions = Utils.extractVersionNumbers(e.getStatus().getDescription());
-            context.put("expectedVersion", versions[0]);
-            context.put("actualVersion", versions[1]);
-            return new OptimisticConcurrencyException(
+            // The status alone makes it a conflict. The positions are only details.
+            long[] versions = {-1, -1};
+            try {
+                versions = Utils.extractVersionNumbers(String.valueOf(e.getStatus().getDescription()));
+            } catch (IllegalArgumentException ignored) {
+                // The message does not name them.
+            }
+            final var conflict = new OptimisticConcurrencyException(
                     e.getStatus().getDescription(), versions[0], versions[1]);
+            conflict.initCause(e);
+            return conflict;
         }
 
         return new OrisunException("Failed to save events", e, context);
@@ -554,6 +561,85 @@ public class OrisunClient implements AutoCloseable {
                 request.getBoundary(), request.getSubscriberName());
 
         return new EventSubscription(asyncStub, request, handler, defaultTimeoutSeconds, logger);
+    }
+
+    /**
+     * Reads matching events once, the latest match of each criterion, the rows of a
+     * view, or, with follow, every new event until the stream is closed. There is no
+     * time limit.
+     *
+     * <p>Delivery is at least once across calls: store the position of the last event
+     * you handled, and continue from it with after_position.
+     *
+     * @return the responses; close it when you stop reading early
+     */
+    public QueryStream query(Eventstore.QueryRequest request) {
+        return query(request, null);
+    }
+
+    /** As {@link #query(Eventstore.QueryRequest)}, but fails if the whole query takes longer than the timeout. */
+    public QueryStream query(Eventstore.QueryRequest request, Duration timeout) {
+        RequestValidator.validateQueryRequest(request);
+        final var stub = timeout == null ? blockingStub : withTimeout(timeout);
+        return new QueryStream(request.getBoundary(), () -> stub.query(request));
+    }
+
+    /**
+     * Judges the events already in a boundary by a proposed rule. Saves nothing. It
+     * can read the whole log, so allow enough time.
+     */
+    public Eventstore.DryRunRuleResponse dryRunRule(Eventstore.DryRunRuleRequest request, Duration timeout) {
+        RequestValidator.validateDefinitionRequest(request, "dryRunRule",
+                Eventstore.DryRunRuleRequest::getBoundary, Eventstore.DryRunRuleRequest::getDefinition);
+        try {
+            return withTimeout(timeout).dryRunRule(request);
+        } catch (StatusRuntimeException e) {
+            throw requestException(e, "dryRunRule", request.getBoundary());
+        }
+    }
+
+    /**
+     * Builds a proposed view from the whole log and returns its first rows. Saves
+     * nothing. To adopt exactly what was previewed, save the view with the returned
+     * definitions as an observation.
+     */
+    public Eventstore.PreviewViewResponse previewView(Eventstore.PreviewViewRequest request, Duration timeout) {
+        RequestValidator.validateDefinitionRequest(request, "previewView",
+                Eventstore.PreviewViewRequest::getBoundary, Eventstore.PreviewViewRequest::getDefinition);
+        try {
+            return withTimeout(timeout).previewView(request);
+        } catch (StatusRuntimeException e) {
+            throw requestException(e, "previewView", request.getBoundary());
+        }
+    }
+
+    /**
+     * Returns the first requests that a proposed reaction would save now. Saves
+     * nothing. To adopt exactly what was previewed, save the reaction with the
+     * returned definitions as an observation.
+     */
+    public Eventstore.PreviewReactionResponse previewReaction(
+            Eventstore.PreviewReactionRequest request, Duration timeout) {
+        RequestValidator.validateDefinitionRequest(request, "previewReaction",
+                Eventstore.PreviewReactionRequest::getBoundary, Eventstore.PreviewReactionRequest::getDefinition);
+        try {
+            return withTimeout(timeout).previewReaction(request);
+        } catch (StatusRuntimeException e) {
+            throw requestException(e, "previewReaction", request.getBoundary());
+        }
+    }
+
+    private EventStoreGrpc.EventStoreBlockingStub withTimeout(Duration timeout) {
+        return blockingStub.withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS);
+    }
+
+    static OrisunException requestException(StatusRuntimeException e, String operation, String boundary) {
+        Map<String, Object> context = new HashMap<>();
+        context.put("operation", operation);
+        context.put("boundary", boundary);
+        context.put("statusCode", e.getStatus().getCode().name());
+        context.put("statusDescription", e.getStatus().getDescription());
+        return new OrisunException("Failed to " + operation, e, context);
     }
 
     /**

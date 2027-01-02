@@ -3,6 +3,7 @@ package com.orisunlabs.orisun.client;
 import com.orisun.eventstore.Eventstore;
 
 import java.util.List;
+import java.util.function.Function;
 
 /**
  * Utility class for validating requests before sending to the server
@@ -204,6 +205,29 @@ public class RequestValidator {
             throw new OrisunException("Subscriber name is required")
                     .addContext("operation", "subscribeToEvents")
                     .addContext("boundary", request.getBoundary());
+        }
+    }
+
+    public static void validateQueryRequest(Eventstore.QueryRequest request) {
+        requireBoundary(request, "query", Eventstore.QueryRequest::getBoundary);
+    }
+
+    static <T> void validateDefinitionRequest(
+            T request, String operation, Function<T, String> boundary, Function<T, String> definition) {
+        requireBoundary(request, operation, boundary);
+        if (definition.apply(request).trim().isEmpty()) {
+            throw new OrisunException("Definition is required")
+                    .addContext("operation", operation)
+                    .addContext("boundary", boundary.apply(request));
+        }
+    }
+
+    private static <T> void requireBoundary(T request, String operation, Function<T, String> boundary) {
+        if (request == null) {
+            throw new OrisunException("Request cannot be null").addContext("operation", operation);
+        }
+        if (boundary.apply(request).trim().isEmpty()) {
+            throw new OrisunException("Boundary is required").addContext("operation", operation);
         }
     }
 

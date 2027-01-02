@@ -195,6 +195,37 @@ try (OrisunClient client = OrisunClient.newBuilder()
 }
 ```
 
+### Query
+
+`query` reads pages, the latest match of each criterion, or the rows of a view. With `setFollow(true)`,
+it delivers new events until you close the stream. It needs Orisun v0.19.0 or later.
+
+```java
+var request = Eventstore.QueryRequest.newBuilder()
+    .setBoundary("bank")
+    .setLimit(20)
+    .setView(Eventstore.ViewRead.newBuilder()
+        .setName("accounts")
+        .addOrderBy(Eventstore.ViewOrder.newBuilder().setField("opened_on").setDescending(true)))
+    .build();
+
+try (QueryStream responses = client.query(request)) {
+    for (var response : responses) {
+        if (response.hasRow()) {
+            System.out.println(response.getRow().getData());
+        }
+    }
+}
+```
+
+`query` has no time limit unless you pass a `Duration`.
+
+`dryRunRule`, `previewView`, and `previewReaction` show what a definition would do without saving it.
+Call `setLimit` to get violations, rows, or requests, and not only their number.
+
+Call `setNeedsRule(true)` on an event to have the save refused unless a rule applies to it. Earlier
+servers ignore it, so check that `getServerInfo` reports `SERVER_CAPABILITY_DEFINITIONS` first.
+
 ### AdminClient - Boundary Management
 
 ```java
