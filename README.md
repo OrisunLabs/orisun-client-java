@@ -7,8 +7,7 @@ A Java client for the Orisun event store, providing a simple and intuitive inter
 - **gRPC-based**: Built on gRPC for high-performance communication
 - **Type-safe**: Generated from Protocol Buffer definitions
 - **Easy to use**: Simple builder pattern for client configuration
-- **Authentication**: Support for basic authentication with token caching
-- **Dual Clients**: Includes both OrisunClient (event operations) and AdminClient (user management)
+- **Dual Clients**: Includes both OrisunClient (event operations) and AdminClient (boundary management)
 - **Load Balancing**: Support for single-server, multi-server, DNS-based, and static load balancing
 
 ## Installation
@@ -154,19 +153,16 @@ git submodule update --remote protos
 ```java
 import com.orisunlabs.orisun.client.OrisunClient;
 import com.orisun.eventstore.Eventstore;
-import java.util.UUID;
 
 // Create a client
 try (OrisunClient client = OrisunClient.newBuilder()
     .withServer("localhost", 5005)
-    .withBasicAuth("admin", "changeit")
     .build()) {
 
     // Save events
     Eventstore.SaveEventsRequest request = Eventstore.SaveEventsRequest.newBuilder()
         .setBoundary("users")
         .addEvents(Eventstore.EventToSave.newBuilder()
-            .setEventId(UUID.randomUUID().toString())
             .setEventType("UserCreated")
             .setData("{\"userId\":\"user-123\",\"email\":\"john@example.com\"}")
             .build())
@@ -199,7 +195,38 @@ try (OrisunClient client = OrisunClient.newBuilder()
 }
 ```
 
-### AdminClient - Boundary Management and Users
+### Query
+
+`query` reads pages, the latest match of each criterion, or the rows of a view. With `setFollow(true)`,
+it delivers new events until you close the stream. It needs Orisun v0.19.0 or later.
+
+```java
+var request = Eventstore.QueryRequest.newBuilder()
+    .setBoundary("bank")
+    .setLimit(20)
+    .setView(Eventstore.ViewRead.newBuilder()
+        .setName("accounts")
+        .addOrderBy(Eventstore.ViewOrder.newBuilder().setField("opened_on").setDescending(true)))
+    .build();
+
+try (QueryStream responses = client.query(request)) {
+    for (var response : responses) {
+        if (response.hasRow()) {
+            System.out.println(response.getRow().getData());
+        }
+    }
+}
+```
+
+`query` has no time limit unless you pass a `Duration`.
+
+`dryRunRule`, `previewView`, and `previewReaction` show what a definition would do without saving it.
+Call `setLimit` to get violations, rows, or requests, and not only their number.
+
+Call `setNeedsRule(true)` on an event to have the save refused unless a rule applies to it. Earlier
+servers ignore it, so check that `getServerInfo` reports `SERVER_CAPABILITY_DEFINITIONS` first.
+
+### AdminClient - Boundary Management
 
 ```java
 import com.orisunlabs.orisun.client.AdminClient;
@@ -208,7 +235,6 @@ import com.orisun.admin.AdminOuterClass.*;
 // Create an admin client
 try (AdminClient adminClient = AdminClient.newBuilder()
     .withServer("localhost", 5005)
-    .withBasicAuth("admin", "changeit")
     .build()) {
 
     BoundaryPlacementInput placement = BoundaryPlacementInput.newBuilder()
@@ -231,27 +257,6 @@ try (AdminClient adminClient = AdminClient.newBuilder()
     }
 
     List<BoundaryInfo> boundaries = adminClient.listBoundaries();
-
-    // Create a user
-    CreateUserRequest createRequest = CreateUserRequest.newBuilder()
-        .setName("John Doe")
-        .setUsername("johndoe")
-        .setPassword("securePassword123")
-        .addRoles("user")
-        .build();
-
-    AdminUser user = adminClient.createUser(createRequest);
-
-    // List all users
-    List<AdminUser> users = adminClient.listUsers();
-
-    // Validate credentials
-    ValidateCredentialsResponse response = adminClient.validateCredentials(
-        ValidateCredentialsRequest.newBuilder()
-            .setUsername("johndoe")
-            .setPassword("securePassword123")
-            .build()
-    );
 }
 ```
 
@@ -266,7 +271,6 @@ Both clients support advanced configuration:
 ```java
 OrisunClient client = OrisunClient.newBuilder()
     .withServer("localhost", 5005)
-    .withBasicAuth("admin", "changeit")
     .withTimeout(30)                              // Request timeout in seconds
     .withTls(false)                               // Use TLS
     .withLoadBalancingPolicy("round_robin")      // Load balancing policy
@@ -281,9 +285,13 @@ OrisunClient client = OrisunClient.newBuilder()
 
 The defaults already use a 100 MB inbound message limit and a 1 MB Netty HTTP/2 flow-control window, matching Orisun's server-side high-throughput settings. Override them only when your deployment has a measured reason.
 
+The Orisun server has no users and does not authenticate requests. Restrict
+access with the network or with mutual TLS. For mutual TLS, build a gRPC
+`ManagedChannel` with the client certificate and pass it to `withChannel`.
+
 ### High-throughput writes
 
-Use one `OrisunClient` per target and reuse it. The client caches Orisun auth tokens after the first authenticated response, so hot `saveEvents` calls should use that cached token path rather than repeatedly re-establishing authentication.
+Use one `OrisunClient` per target and reuse it.
 
 For burst imports or very high write volume, bound the number of concurrent `saveEvents` calls on that one client. In local SQLite gRPC benchmarks, roughly 512-1024 in-flight saves performed better than launching every pending write at once.
 

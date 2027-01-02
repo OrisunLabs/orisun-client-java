@@ -294,7 +294,6 @@ jobs:
                 Eventstore.SaveEventsRequest request = Eventstore.SaveEventsRequest.newBuilder()
                     .setBoundary("users")
                     .addEvents(Eventstore.EventToSave.newBuilder()
-                        .setEventId(java.util.UUID.randomUUID().toString())
                         .setEventType("UserCreated")
                         .setData("{\"userId\":\"user-123\"}")
                         .build())

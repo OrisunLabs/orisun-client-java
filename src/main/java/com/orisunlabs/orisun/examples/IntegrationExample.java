@@ -5,7 +5,6 @@ import com.orisunlabs.orisun.client.DefaultLogger;
 import com.orisunlabs.orisun.client.EventSubscription;
 import com.orisun.eventstore.Eventstore;
 
-import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -19,7 +18,6 @@ public class IntegrationExample {
 
         try (OrisunClient client = OrisunClient.newBuilder()
                 .withServer("localhost", 5005)
-                .withBasicAuth("admin", "changeit")
                 .withLogging(true)
                 .withLogLevel(DefaultLogger.LogLevel.INFO)
                 .withKeepAliveTime(30000)
@@ -37,10 +35,8 @@ public class IntegrationExample {
             System.out.println("✅ Connection established successfully!");
 
             String boundary = "orisun_test_1";
-            String orderStreamName = "order-" + System.currentTimeMillis();
-
             // Demonstrate order processing workflow
-            demonstrateOrderProcessing(client, boundary, orderStreamName);
+            demonstrateOrderProcessing(client, boundary);
 
             // Demonstrate event subscription and processing
             demonstrateEventProcessing(client, boundary);
@@ -50,24 +46,19 @@ public class IntegrationExample {
         }
     }
 
-    private static void demonstrateOrderProcessing(OrisunClient client, String boundary, String orderStreamName) throws Exception {
+    private static void demonstrateOrderProcessing(OrisunClient client, String boundary) throws Exception {
         System.out.println("\n📦 Demonstrating order processing workflow...");
 
         // Create order events
-        Eventstore.SaveEventsRequest orderRequest = Eventstore.SaveEventsRequest.newBuilder()
+        Eventstore.SaveEventsV2Request orderRequest = Eventstore.SaveEventsV2Request.newBuilder()
                 .setBoundary(boundary)
-                .setQuery(Eventstore.SaveQuery.newBuilder()
-                        .setExpectedPosition(Eventstore.Position.newBuilder()
-                                .setCommitPosition(-1)
-                                .setPreparePosition(-1))
-                        .build())
                 .addEvents(createOrderCreatedEvent())
                 .addEvents(createPaymentProcessedEvent())
                 .addEvents(createOrderShippedEvent())
                 .build();
 
         // Save order events
-        Eventstore.WriteResult result = client.saveEvents(orderRequest);
+        Eventstore.WriteResult result = client.saveEventsV2(orderRequest);
         System.out.println("✅ Order workflow saved at position: " + result.getLogPosition().getCommitPosition());
 
         // Read back the order events
@@ -158,24 +149,16 @@ public class IntegrationExample {
     }
 
     private static void addNewOrderEvent(OrisunClient client, String boundary) throws Exception {
-        String streamName = "order-" + System.currentTimeMillis();
-
-        Eventstore.SaveEventsRequest request = Eventstore.SaveEventsRequest.newBuilder()
+        Eventstore.SaveEventsV2Request request = Eventstore.SaveEventsV2Request.newBuilder()
                 .setBoundary(boundary)
-                .setQuery(Eventstore.SaveQuery.newBuilder()
-                        .setExpectedPosition(Eventstore.Position.newBuilder()
-                                .setCommitPosition(-1)
-                                .setPreparePosition(-1))
-                        .build())
                 .addEvents(createOrderDeliveredEvent())
                 .build();
 
-        client.saveEvents(request);
+        client.saveEventsV2(request);
     }
 
     private static Eventstore.EventToSave createOrderCreatedEvent() {
         return Eventstore.EventToSave.newBuilder()
-                .setEventId(UUID.randomUUID().toString())
                 .setEventType("OrderCreated")
                 .setData("{\"orderId\":\"order-123\",\"customerId\":\"customer-456\",\"items\":[{\"productId\":\"prod-1\",\"quantity\":2,\"price\":29.99}],\"totalAmount\":59.98}")
                 .setMetadata("{\"source\":\"order-service\",\"correlationId\":\"corr-" + System.currentTimeMillis() + "\"}")
@@ -184,7 +167,6 @@ public class IntegrationExample {
 
     private static Eventstore.EventToSave createPaymentProcessedEvent() {
         return Eventstore.EventToSave.newBuilder()
-                .setEventId(UUID.randomUUID().toString())
                 .setEventType("PaymentProcessed")
                 .setData("{\"orderId\":\"order-123\",\"paymentId\":\"payment-789\",\"amount\":59.98,\"method\":\"credit_card\",\"status\":\"completed\"}")
                 .setMetadata("{\"source\":\"payment-service\",\"correlationId\":\"corr-" + System.currentTimeMillis() + "\"}")
@@ -193,7 +175,6 @@ public class IntegrationExample {
 
     private static Eventstore.EventToSave createOrderShippedEvent() {
         return Eventstore.EventToSave.newBuilder()
-                .setEventId(UUID.randomUUID().toString())
                 .setEventType("OrderShipped")
                 .setData("{\"orderId\":\"order-123\",\"trackingNumber\":\"TRK123456\",\"carrier\":\"FastShip\",\"estimatedDelivery\":\"2024-01-30T00:00:00Z\"}")
                 .setMetadata("{\"source\":\"shipping-service\",\"correlationId\":\"corr-" + System.currentTimeMillis() + "\"}")
@@ -202,7 +183,6 @@ public class IntegrationExample {
 
     private static Eventstore.EventToSave createOrderDeliveredEvent() {
         return Eventstore.EventToSave.newBuilder()
-                .setEventId(UUID.randomUUID().toString())
                 .setEventType("OrderDelivered")
                 .setData("{\"orderId\":\"order-123\",\"deliveredAt\":\"2024-01-29T15:30:00Z\",\"signedBy\":\"John Doe\"}")
                 .setMetadata("{\"source\":\"delivery-service\",\"correlationId\":\"corr-" + System.currentTimeMillis() + "\"}")

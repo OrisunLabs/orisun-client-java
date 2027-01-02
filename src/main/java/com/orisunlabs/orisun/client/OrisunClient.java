@@ -5,6 +5,7 @@ import io.grpc.netty.shaded.io.grpc.netty.NettyChannelBuilder;
 import io.grpc.stub.StreamObserver;
 import com.orisun.eventstore.*;
 
+import java.time.Duration;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.CompletableFuture;
@@ -15,10 +16,7 @@ public class OrisunClient implements AutoCloseable {
     private final EventStoreGrpc.EventStoreStub asyncStub;
     private final int defaultTimeoutSeconds;
     private final Logger logger;
-    private final TokenCache tokenCache;
     private final boolean disposed = false;
-    private final String username;
-    private final String password;
 
     public static class Builder {
         private static final int DEFAULT_MAX_INBOUND_MESSAGE_SIZE = 100 * 1024 * 1024;
@@ -29,8 +27,6 @@ public class OrisunClient implements AutoCloseable {
         private boolean useTls = false;
         private ManagedChannel channel;
         private String loadBalancingPolicy = "round_robin";
-        private String username;
-        private String password;
         private Logger logger;
         private boolean enableLogging = false;
         private DefaultLogger.LogLevel logLevel = DefaultLogger.LogLevel.INFO;
@@ -47,23 +43,11 @@ public class OrisunClient implements AutoCloseable {
         private String dnsTarget;
         private String staticTarget;
 
-        // Keep the original methods for backward compatibility
-        public Builder withHost(String host) {
-            return withServer(host, 50051);
-        }
 
-        public Builder withPort(int port) {
-            if (servers.isEmpty()) {
-                servers.add(new ServerAddress("localhost", port));
-            } else {
-                // Update the last added server's port
-                ServerAddress lastServer = servers.get(servers.size() - 1);
-                servers.set(servers.size() - 1, new ServerAddress(lastServer.host, port));
-            }
-            return this;
-        }
 
-        // New methods for multiple servers
+
+
+        // Configure server endpoints
         public Builder withServer(String host, int port) {
             servers.add(new ServerAddress(host, port));
             return this;
@@ -107,13 +91,6 @@ public class OrisunClient implements AutoCloseable {
 
         public Builder withChannel(ManagedChannel channel) {
             this.channel = channel;
-            return this;
-        }
-
-        // Add authentication methods
-        public Builder withBasicAuth(String username, String password) {
-            this.username = username;
-            this.password = password;
             return this;
         }
 
@@ -174,9 +151,6 @@ public class OrisunClient implements AutoCloseable {
             } else
                 clientLogger = Objects.requireNonNullElseGet(logger,
                         () -> new DefaultLogger(DefaultLogger.LogLevel.WARN));
-
-            // Initialize token cache
-            TokenCache clientTokenCache = new TokenCache(clientLogger);
 
             if (this.channel == null) {
                 ManagedChannelBuilder<?> channelBuilder;
@@ -269,62 +243,11 @@ public class OrisunClient implements AutoCloseable {
                             .maxInboundMessageSize(maxInboundMessageSize);
                     applyNettyTransportDefaults(channelBuilder);
 
-                    channelBuilder.intercept(new ClientInterceptor() {
-                        @Override
-                        public <ReqT, RespT> ClientCall<ReqT, RespT> interceptCall(
-                                MethodDescriptor<ReqT, RespT> method, CallOptions callOptions, Channel next) {
-
-                            return new ForwardingClientCall.SimpleForwardingClientCall<>(
-                                    next.newCall(method, callOptions)) {
-
-                                @Override
-                                public void start(Listener<RespT> responseListener, Metadata headers) {
-                                    final var metadata = clientTokenCache.createAuthMetadata(() ->
-                                            username != null && password != null ? "Basic " + java.util.Base64.getEncoder()
-                                                    .encodeToString((username + ":" + password).getBytes()) : null);
-                                    // Copy metadata from our prepared metadata
-                                    metadata.keys().forEach(key -> {
-                                        for (String value : Objects.requireNonNull(metadata
-                                                .getAll(Metadata.Key.of(key, Metadata.ASCII_STRING_MARSHALLER)))) {
-                                            headers.put(Metadata.Key.of(key, Metadata.ASCII_STRING_MARSHALLER), value);
-                                        }
-                                    });
-                                    super.start(new Listener<>() {
-                                                    @Override
-                                                    public void onHeaders(Metadata headers) {
-                                                        // Extract and cache token from response headers
-                                                        clientTokenCache.extractAndCacheToken(headers);
-
-                                                        responseListener.onHeaders(headers);
-                                                    }
-
-                                                    @Override
-                                                    public void onMessage(RespT message) {
-                                                        responseListener.onMessage(message);
-                                                    }
-
-                                                    @Override
-                                                    public void onClose(Status status, Metadata trailers) {
-                                                        responseListener.onClose(status, trailers);
-                                                    }
-
-                                                    @Override
-                                                    public void onReady() {
-                                                        responseListener.onReady();
-                                                    }
-                                                },
-                                            headers
-                                    );
-                                }
-                            };
-                        }
-                    });
-
                     this.channel = channelBuilder.build();
                 }
             }
 
-            return new OrisunClient(this.channel, timeoutSeconds, clientLogger, clientTokenCache, username, password);
+            return new OrisunClient(this.channel, timeoutSeconds, clientLogger);
         }
 
         private String createTargetString(List<ServerAddress> servers) {
@@ -370,14 +293,10 @@ public class OrisunClient implements AutoCloseable {
         return new Builder();
     }
 
-    private OrisunClient(ManagedChannel channel, int timeoutSeconds, Logger logger, TokenCache tokenCache,
-                         String username, String password) {
+    private OrisunClient(ManagedChannel channel, int timeoutSeconds, Logger logger) {
         this.channel = channel;
         this.defaultTimeoutSeconds = timeoutSeconds;
         this.logger = logger;
-        this.tokenCache = tokenCache;
-        this.username = username;
-        this.password = password;
         this.blockingStub = EventStoreGrpc.newBlockingStub(channel);
         this.asyncStub = EventStoreGrpc.newStub(channel);
 
@@ -385,41 +304,121 @@ public class OrisunClient implements AutoCloseable {
     }
 
     // Synchronous methods
-    public Eventstore.WriteResult saveEvents(final Eventstore.SaveEventsRequest request) throws Exception {
-        // Validate request
+
+
+    /** Saves events with one optional complete query observation. */
+    public Eventstore.WriteResult saveEvents(Eventstore.SaveEventsRequest request) throws Exception {
         RequestValidator.validateSaveEventsRequest(request);
+        return saveEventsV2(singleQuerySave(request));
+    }
 
-        logger.debug("Saving {} events in boundary '{}'",
-                request.getEventsCount(), request.getBoundary());
-
+    /** Asynchronously saves events through the single-query client API. */
+    public CompletableFuture<Eventstore.WriteResult> saveEventsAsync(Eventstore.SaveEventsRequest request) {
         try {
-            Eventstore.WriteResult result = blockingStub
-                    .saveEvents(request);
-
-            logger.info("Successfully saved {} events'",
-                    request.getEventsCount());
-            return result;
-
-        } catch (StatusRuntimeException e) {
-            throw handleSaveException(e);
+            RequestValidator.validateSaveEventsRequest(request);
+            return saveEventsV2Async(singleQuerySave(request));
+        } catch (RuntimeException e) {
+            return CompletableFuture.failedFuture(e);
         }
     }
 
-    private Exception handleSaveException(StatusRuntimeException e) {
+    private Eventstore.SaveEventsV2Request singleQuerySave(Eventstore.SaveEventsRequest request) {
+        var save = Eventstore.SaveEventsV2Request.newBuilder()
+                .setBoundary(request.getBoundary()).addAllEvents(request.getEventsList());
+        if (request.hasQuery() && request.getQuery().hasSubsetQuery()
+                && request.getQuery().getSubsetQuery().getCriteriaCount() > 0) {
+            var position = request.getQuery().hasExpectedPosition() ? request.getQuery().getExpectedPosition()
+                    : Eventstore.Position.newBuilder().setCommitPosition(-1).setPreparePosition(-1).build();
+            save.addConsistency(Eventstore.ConsistencyObservation.newBuilder()
+                    .setQuery(request.getQuery().getSubsetQuery()).setPosition(position));
+        }
+        return save.build();
+    }
+
+    /** Atomically saves events after validating every query-level observation. */
+    public Eventstore.WriteResult saveEventsV2(final Eventstore.SaveEventsV2Request request) throws Exception {
+        RequestValidator.validateSaveEventsV2Request(request);
+
+        logger.debug("Saving {} events in boundary '{}' with {} consistency observations",
+                request.getEventsCount(), request.getBoundary(), request.getConsistencyCount());
+
+        try {
+            Eventstore.WriteResult result = blockingStub
+                    .saveEventsV2(request);
+            logger.info("Successfully saved {} events", request.getEventsCount());
+            return result;
+        } catch (StatusRuntimeException e) {
+            throw handleSaveException(e, "saveEventsV2");
+        }
+    }
+
+    private Exception handleSaveException(StatusRuntimeException e, String operation) {
         Map<String, Object> context = new HashMap<>();
-        context.put("operation", "saveEvents");
+        context.put("operation", operation);
         context.put("statusCode", e.getStatus().getCode().name());
         context.put("statusDescription", e.getStatus().getDescription());
 
         if (e.getStatus().getCode() == Status.Code.ALREADY_EXISTS) {
-            final var versions = Utils.extractVersionNumbers(e.getStatus().getDescription());
-            context.put("expectedVersion", versions[0]);
-            context.put("actualVersion", versions[1]);
-            return new OptimisticConcurrencyException(
+            // The status alone makes it a conflict. The positions are only details.
+            long[] versions = {-1, -1};
+            try {
+                versions = Utils.extractVersionNumbers(String.valueOf(e.getStatus().getDescription()));
+            } catch (IllegalArgumentException ignored) {
+                // The message does not name them.
+            }
+            final var conflict = new OptimisticConcurrencyException(
                     e.getStatus().getDescription(), versions[0], versions[1]);
+            conflict.initCause(e);
+            return conflict;
         }
 
         return new OrisunException("Failed to save events", e, context);
+    }
+
+    /** Retrieve the observations checked atomically with a boundary-scoped write. */
+    public Eventstore.WriteContext getWriteContext(Eventstore.GetWriteContextRequest request) {
+        RequestValidator.validateGetWriteContextRequest(request);
+        try {
+            return blockingStub.withDeadlineAfter(defaultTimeoutSeconds, TimeUnit.SECONDS)
+                    .getWriteContext(request);
+        } catch (StatusRuntimeException e) {
+            throw writeContextException(e, request);
+        }
+    }
+
+    public CompletableFuture<Eventstore.WriteContext> getWriteContextAsync(
+            Eventstore.GetWriteContextRequest request) {
+        CompletableFuture<Eventstore.WriteContext> future = new CompletableFuture<>();
+        try {
+            RequestValidator.validateGetWriteContextRequest(request);
+            asyncStub.withDeadlineAfter(defaultTimeoutSeconds, TimeUnit.SECONDS)
+                    .getWriteContext(request, new StreamObserver<>() {
+                        @Override
+                        public void onNext(Eventstore.WriteContext result) {
+                            future.complete(result);
+                        }
+
+                        @Override
+                        public void onError(Throwable error) {
+                            future.completeExceptionally(writeContextException(error, request));
+                        }
+
+                        @Override
+                        public void onCompleted() {}
+                    });
+        } catch (RuntimeException e) {
+            future.completeExceptionally(e);
+        }
+        return future;
+    }
+
+    private OrisunException writeContextException(Throwable error, Eventstore.GetWriteContextRequest request) {
+        Map<String, Object> context = new HashMap<>();
+        context.put("operation", "getWriteContext");
+        context.put("boundary", request.getBoundary());
+        context.put("writeId", request.getWriteId());
+        context.put("statusCode", Status.fromThrowable(error).getCode().name());
+        return new OrisunException("Failed to get write context", error, context);
     }
 
     public Eventstore.GetEventsResponse getEvents(Eventstore.GetEventsRequest request) throws OrisunException {
@@ -471,12 +470,21 @@ public class OrisunClient implements AutoCloseable {
     }
 
     // Asynchronous methods
-    public CompletableFuture<Eventstore.WriteResult> saveEventsAsync(Eventstore.SaveEventsRequest request) {
+
+
+    /** Asynchronously saves events after validating every query-level observation. */
+    public CompletableFuture<Eventstore.WriteResult> saveEventsV2Async(Eventstore.SaveEventsV2Request request) {
         CompletableFuture<Eventstore.WriteResult> future = new CompletableFuture<>();
+        try {
+            RequestValidator.validateSaveEventsV2Request(request);
+        } catch (RuntimeException e) {
+            future.completeExceptionally(e);
+            return future;
+        }
 
         asyncStub
                 .withDeadlineAfter(defaultTimeoutSeconds, TimeUnit.SECONDS)
-                .saveEvents(request, new StreamObserver<>() {
+                .saveEventsV2(request, new StreamObserver<>() {
                     @Override
                     public void onNext(Eventstore.WriteResult result) {
                         future.complete(result);
@@ -485,14 +493,15 @@ public class OrisunClient implements AutoCloseable {
                     @Override
                     public void onError(Throwable t) {
                         if (t instanceof StatusRuntimeException e) {
-                            future.completeExceptionally(handleSaveException(e));
-                        } else
+                            future.completeExceptionally(handleSaveException(e, "saveEventsV2"));
+                        } else {
                             future.completeExceptionally(new OrisunException("Failed to save events", t));
+                        }
                     }
 
                     @Override
                     public void onCompleted() {
-                        // Already completed in onNext
+                        // Already completed in onNext.
                     }
                 });
 
@@ -551,8 +560,86 @@ public class OrisunClient implements AutoCloseable {
         logger.debug("Subscribing to events in boundary '{}' with subscriber '{}'",
                 request.getBoundary(), request.getSubscriberName());
 
-        return new EventSubscription(asyncStub, request, handler, defaultTimeoutSeconds, logger, tokenCache, username,
-                password);
+        return new EventSubscription(asyncStub, request, handler, defaultTimeoutSeconds, logger);
+    }
+
+    /**
+     * Reads matching events once, the latest match of each criterion, the rows of a
+     * view, or, with follow, every new event until the stream is closed. There is no
+     * time limit.
+     *
+     * <p>Delivery is at least once across calls: store the position of the last event
+     * you handled, and continue from it with after_position.
+     *
+     * @return the responses; close it when you stop reading early
+     */
+    public QueryStream query(Eventstore.QueryRequest request) {
+        return query(request, null);
+    }
+
+    /** As {@link #query(Eventstore.QueryRequest)}, but fails if the whole query takes longer than the timeout. */
+    public QueryStream query(Eventstore.QueryRequest request, Duration timeout) {
+        RequestValidator.validateQueryRequest(request);
+        final var stub = timeout == null ? blockingStub : withTimeout(timeout);
+        return new QueryStream(request.getBoundary(), () -> stub.query(request));
+    }
+
+    /**
+     * Judges the events already in a boundary by a proposed rule. Saves nothing. It
+     * can read the whole log, so allow enough time.
+     */
+    public Eventstore.DryRunRuleResponse dryRunRule(Eventstore.DryRunRuleRequest request, Duration timeout) {
+        RequestValidator.validateDefinitionRequest(request, "dryRunRule",
+                Eventstore.DryRunRuleRequest::getBoundary, Eventstore.DryRunRuleRequest::getDefinition);
+        try {
+            return withTimeout(timeout).dryRunRule(request);
+        } catch (StatusRuntimeException e) {
+            throw requestException(e, "dryRunRule", request.getBoundary());
+        }
+    }
+
+    /**
+     * Builds a proposed view from the whole log and returns its first rows. Saves
+     * nothing. To adopt exactly what was previewed, save the view with the returned
+     * definitions as an observation.
+     */
+    public Eventstore.PreviewViewResponse previewView(Eventstore.PreviewViewRequest request, Duration timeout) {
+        RequestValidator.validateDefinitionRequest(request, "previewView",
+                Eventstore.PreviewViewRequest::getBoundary, Eventstore.PreviewViewRequest::getDefinition);
+        try {
+            return withTimeout(timeout).previewView(request);
+        } catch (StatusRuntimeException e) {
+            throw requestException(e, "previewView", request.getBoundary());
+        }
+    }
+
+    /**
+     * Returns the first requests that a proposed reaction would save now. Saves
+     * nothing. To adopt exactly what was previewed, save the reaction with the
+     * returned definitions as an observation.
+     */
+    public Eventstore.PreviewReactionResponse previewReaction(
+            Eventstore.PreviewReactionRequest request, Duration timeout) {
+        RequestValidator.validateDefinitionRequest(request, "previewReaction",
+                Eventstore.PreviewReactionRequest::getBoundary, Eventstore.PreviewReactionRequest::getDefinition);
+        try {
+            return withTimeout(timeout).previewReaction(request);
+        } catch (StatusRuntimeException e) {
+            throw requestException(e, "previewReaction", request.getBoundary());
+        }
+    }
+
+    private EventStoreGrpc.EventStoreBlockingStub withTimeout(Duration timeout) {
+        return blockingStub.withDeadlineAfter(timeout.toNanos(), TimeUnit.NANOSECONDS);
+    }
+
+    static OrisunException requestException(StatusRuntimeException e, String operation, String boundary) {
+        Map<String, Object> context = new HashMap<>();
+        context.put("operation", operation);
+        context.put("boundary", boundary);
+        context.put("statusCode", e.getStatus().getCode().name());
+        context.put("statusDescription", e.getStatus().getDescription());
+        return new OrisunException("Failed to " + operation, e, context);
     }
 
     /**

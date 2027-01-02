@@ -10,10 +10,12 @@ public class OptimisticConcurrencyException extends RuntimeException {
         this.actualVersion = actualVersion;
     }
 
+    /** The expected commit position, or -1 if it is unknown. */
     public long getExpectedVersion() {
         return expectedVersion;
     }
 
+    /** The actual commit position, or -1 if it is unknown. */
     public long getActualVersion() {
         return actualVersion;
     }

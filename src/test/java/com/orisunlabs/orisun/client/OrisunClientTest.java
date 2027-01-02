@@ -14,7 +14,6 @@ import org.junit.jupiter.api.Test;
 import java.net.ServerSocket;
 import java.time.Instant;
 import java.util.List;
-import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -51,6 +50,43 @@ class OrisunClientTest {
     }
 
     @Test
+    void testWriteContextsPreserveObservationsAndWriteIds() throws Exception {
+        var position = Eventstore.Position.newBuilder().setCommitPosition(Long.MAX_VALUE).setPreparePosition(7).build();
+        var query = Eventstore.Query.newBuilder().addCriteria(Eventstore.Criterion.newBuilder()
+                .addTags(Eventstore.Tag.newBuilder().setKey("__eventType").setValue("Created"))).build();
+        var context = Eventstore.WriteContext.newBuilder().setWriteId(Long.MAX_VALUE + ":7")
+                .addConsistency(Eventstore.ConsistencyObservation.newBuilder().setQuery(query).setPosition(position)).build();
+        mockService.nextWriteContext = context;
+        var request = Eventstore.GetWriteContextRequest.newBuilder().setBoundary("orders")
+                .setWriteId(context.getWriteId()).build();
+        assertEquals(context, client.getWriteContext(request));
+        assertEquals(context, client.getWriteContextAsync(request).get(5, TimeUnit.SECONDS));
+        assertEquals(request, mockService.lastWriteContextRequest);
+        mockService.nextWriteContext = context.toBuilder().clearConsistency().build();
+        assertEquals(0, client.getWriteContext(request).getConsistencyCount());
+        mockService.setNextWriteResult(Eventstore.WriteResult.newBuilder().setWriteId(context.getWriteId())
+                .setLogPosition(position).build());
+        var saved = client.saveEventsV2(Eventstore.SaveEventsV2Request.newBuilder().setBoundary("orders")
+                .addEvents(Eventstore.EventToSave.newBuilder()
+                        .setEventType("Created").setData("{}"))
+                .addAllConsistency(context.getConsistencyList()).build());
+        assertEquals(context.getWriteId(), saved.getWriteId());
+        assertEquals(Long.MAX_VALUE, saved.getLogPosition().getCommitPosition());
+    }
+
+    @Test
+    void testWriteContextValidationAndErrors() throws Exception {
+        assertThrows(OrisunException.class, () -> client.getWriteContext(null));
+        assertThrows(OrisunException.class, () -> client.getWriteContext(Eventstore.GetWriteContextRequest.getDefaultInstance()));
+        assertTrue(client.getWriteContextAsync(null).isCompletedExceptionally());
+        var request = Eventstore.GetWriteContextRequest.newBuilder().setBoundary("orders").setWriteId("1:1").build();
+        var error = assertThrows(OrisunException.class, () -> client.getWriteContext(request));
+        assertEquals(io.grpc.Status.Code.NOT_FOUND, io.grpc.Status.fromThrowable(error.getCause()).getCode());
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> client.getWriteContextAsync(request).get(5, TimeUnit.SECONDS));
+    }
+
+    @Test
     void testTransportTuningOptions() throws Exception {
         try (OrisunClient tunedClient = OrisunClient
                 .newBuilder()
@@ -74,12 +110,10 @@ class OrisunClientTest {
     @Test
     void testSaveEvents() throws Exception {
         // Prepare test data
-        String eventId = UUID.randomUUID().toString();
         Eventstore.SaveEventsRequest request = Eventstore.SaveEventsRequest.newBuilder()
                 .setBoundary("users")
                 .addEvents(Eventstore.EventToSave
                         .newBuilder()
-                        .setEventId(eventId)
                         .setEventType("UserCreated")
                         .setData("{\"username\":\"test\"}")
                         .build())
@@ -100,7 +134,8 @@ class OrisunClientTest {
         assertNotNull(result);
         assertEquals(1, result.getLogPosition().getCommitPosition());
         assertEquals(1, result.getLogPosition().getPreparePosition());
-        assertEquals(request, mockService.getLastSaveEventsRequest());
+        assertEquals(request.getBoundary(), mockService.getLastSaveEventsV2Request().getBoundary());
+        assertEquals(request.getEventsList(), mockService.getLastSaveEventsV2Request().getEventsList());
     }
 
     @Test
@@ -120,14 +155,57 @@ class OrisunClientTest {
     }
 
     @Test
+    void testSaveEventsV2() throws Exception {
+        Eventstore.SaveEventsV2Request request = Eventstore.SaveEventsV2Request.newBuilder()
+                .setBoundary("shipping")
+                .addEvents(Eventstore.EventToSave.newBuilder()
+                        .setEventType("ShipmentDispatched")
+                        .setData("{\"shipmentId\":\"shipment-9\"}")
+                        .build())
+                .addConsistency(Eventstore.ConsistencyObservation.newBuilder()
+                        .setQuery(Eventstore.Query.newBuilder()
+                                .addCriteria(Eventstore.Criterion.newBuilder()
+                                        .addTags(Eventstore.Tag.newBuilder()
+                                                .setKey("shipmentId")
+                                                .setValue("shipment-9"))))
+                        .setPosition(Eventstore.Position.newBuilder()
+                                .setCommitPosition(12)
+                                .setPreparePosition(12)))
+                .build();
+
+        mockService.setNextWriteResult(Eventstore.WriteResult.newBuilder()
+                .setLogPosition(Eventstore.Position.newBuilder()
+                        .setCommitPosition(13)
+                        .setPreparePosition(13))
+                .build());
+
+        Eventstore.WriteResult result = client.saveEventsV2(request);
+
+        assertEquals(13, result.getLogPosition().getCommitPosition());
+        assertEquals(request, mockService.getLastSaveEventsV2Request());
+    }
+
+    @Test
+    void testSaveEventsV2RejectsIncompleteObservation() {
+        Eventstore.SaveEventsV2Request request = Eventstore.SaveEventsV2Request.newBuilder()
+                .setBoundary("shipping")
+                .addEvents(Eventstore.EventToSave.newBuilder()
+                        .setEventType("ShipmentDispatched")
+                        .setData("{}"))
+                .addConsistency(Eventstore.ConsistencyObservation.newBuilder())
+                .build();
+
+        OrisunException exception = assertThrows(OrisunException.class, () -> client.saveEventsV2(request));
+        assertTrue(exception.getMessage().contains("must include query and position"));
+    }
+
+    @Test
     void testSaveEventsAsync() throws Exception {
         // Prepare test data
-        String eventId = UUID.randomUUID().toString();
-        Eventstore.SaveEventsRequest request = Eventstore.SaveEventsRequest.newBuilder()
+        Eventstore.SaveEventsV2Request request = Eventstore.SaveEventsV2Request.newBuilder()
                 .setBoundary("users")
                 .addEvents(Eventstore.EventToSave
                         .newBuilder()
-                        .setEventId(eventId)
                         .setEventType("UserCreated")
                         .setData("{\"username\":\"test\"}")
                         .build()
@@ -143,7 +221,7 @@ class OrisunClientTest {
                 .build());
 
         // Execute test
-        CompletableFuture<Eventstore.WriteResult> future = client.saveEventsAsync(request);
+        CompletableFuture<Eventstore.WriteResult> future = client.saveEventsV2Async(request);
         Eventstore.WriteResult result = future.get(5, TimeUnit.SECONDS);
 
         // Verify results
@@ -174,7 +252,6 @@ class OrisunClientTest {
                 .addResults(Eventstore.LatestCriterionResult.newBuilder()
                         .setCriterion(request.getCriteria(0))
                         .setEvent(Eventstore.Event.newBuilder()
-                                .setEventId(UUID.randomUUID().toString())
                                 .setEventType("MoneyCredited")
                                 .setData("{\"account_id\":\"acct-1\",\"balance\":100}")
                                 .setPosition(Eventstore.Position.newBuilder()
@@ -277,7 +354,6 @@ class OrisunClientTest {
             // Simulate server sending an event
             mockService.sendEvent(
                     Eventstore.Event.newBuilder()
-                            .setEventId(UUID.randomUUID().toString())
                             .setEventType("UserCreated")
                             .setData("{\"username\":\"test\"}")
                             .build());
@@ -385,9 +461,24 @@ class OrisunClientTest {
 
     // Mock service implementation
     private static class MockEventStoreService extends EventStoreGrpc.EventStoreImplBase {
+        private Eventstore.WriteContext nextWriteContext;
+        private Eventstore.GetWriteContextRequest lastWriteContextRequest;
+
+        @Override
+        public void getWriteContext(Eventstore.GetWriteContextRequest request,
+                                    StreamObserver<Eventstore.WriteContext> observer) {
+            lastWriteContextRequest = request;
+            if (nextWriteContext == null) {
+                observer.onError(io.grpc.Status.NOT_FOUND.asRuntimeException());
+            } else {
+                observer.onNext(nextWriteContext);
+                observer.onCompleted();
+            }
+        }
+
         private Eventstore.WriteResult nextWriteResult;
         private Eventstore.GetLatestByCriteriaResponse nextLatestByCriteriaResponse;
-        private Eventstore.SaveEventsRequest lastSaveEventsRequest;
+        private Eventstore.SaveEventsV2Request lastSaveEventsV2Request;
         private Eventstore.GetLatestByCriteriaRequest lastGetLatestByCriteriaRequest;
         private StreamObserver<Eventstore.Event> eventObserver;
         private boolean pingSuccess = true;
@@ -400,8 +491,10 @@ class OrisunClientTest {
             this.pingSuccess = success;
         }
 
-        Eventstore.SaveEventsRequest getLastSaveEventsRequest() {
-            return lastSaveEventsRequest;
+
+
+        Eventstore.SaveEventsV2Request getLastSaveEventsV2Request() {
+            return lastSaveEventsV2Request;
         }
 
         void setNextLatestByCriteriaResponse(Eventstore.GetLatestByCriteriaResponse response) {
@@ -418,10 +511,11 @@ class OrisunClientTest {
             }
         }
 
+
         @Override
-        public void saveEvents(Eventstore.SaveEventsRequest request,
-                               StreamObserver<Eventstore.WriteResult> responseObserver) {
-            lastSaveEventsRequest = request;
+        public void saveEventsV2(Eventstore.SaveEventsV2Request request,
+                                 StreamObserver<Eventstore.WriteResult> responseObserver) {
+            lastSaveEventsV2Request = request;
             responseObserver.onNext(nextWriteResult);
             responseObserver.onCompleted();
         }
@@ -440,7 +534,6 @@ class OrisunClientTest {
             this.eventObserver = responseObserver;
             responseObserver.onNext(
                     Eventstore.Event.newBuilder()
-                            .setEventId(UUID.randomUUID().toString())
                             .setEventType("UserCreated")
                             .setData("{\"username\":\"test\"}")
                             .setMetadata("{\"foo\":\"bar\"}")
@@ -458,7 +551,6 @@ class OrisunClientTest {
                             .newBuilder()
                             .addEvents(
                                     Eventstore.Event.newBuilder()
-                                            .setEventId(UUID.randomUUID().toString())
                                             .setEventType("UserCreated")
                                             .setData("{\"username\":\"test\"}")
                                             .setMetadata("{\"foo\":\"bar\"}")

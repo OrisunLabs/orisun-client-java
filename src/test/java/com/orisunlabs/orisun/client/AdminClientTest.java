@@ -3,8 +3,6 @@ package com.orisunlabs.orisun.client;
 import com.google.protobuf.Timestamp;
 import com.orisun.admin.AdminGrpc;
 import com.orisun.admin.AdminOuterClass.*;
-import com.orisun.admin.AdminOuterClass.CreateUserRequest;
-import com.orisun.admin.AdminOuterClass.CreateUserResponse;
 import io.grpc.Server;
 import io.grpc.ServerBuilder;
 import io.grpc.stub.StreamObserver;
@@ -82,7 +80,6 @@ class AdminClientTest {
                 .build();
         BoundaryInfo existing = created.toBuilder()
                 .setName("legacy_orders")
-                .setExistedBeforeCatalog(true)
                 .build();
 
         mockService.setNextCreateBoundaryResponse(CreateBoundaryResponse.newBuilder().setBoundary(created).build());
@@ -100,17 +97,13 @@ class AdminClientTest {
         BoundaryInfo existingResult = client.createBoundary(CreateBoundaryRequest.newBuilder()
                 .setName("legacy_orders")
                 .setPlacement(placement)
-                .setExistedBeforeCatalog(true)
                 .build());
         List<BoundaryInfo> listResult = client.listBoundaries();
         BoundaryInfo getResult = client.getBoundary("orders");
 
-        assertFalse(createResult.getExistedBeforeCatalog());
-        assertTrue(existingResult.getExistedBeforeCatalog());
         assertEquals(2, listResult.size());
         assertEquals("orders", getResult.getName());
         assertEquals("legacy_orders", mockService.getLastCreateBoundaryRequest().getName());
-        assertTrue(mockService.getLastCreateBoundaryRequest().getExistedBeforeCatalog());
         assertEquals("orders", mockService.getLastGetBoundaryRequest().getName());
     }
 
@@ -125,7 +118,6 @@ class AdminClientTest {
                 client.createBoundary(CreateBoundaryRequest.newBuilder()
                         .setName("orders")
                         .setPlacement(BoundaryPlacementInput.newBuilder().setBackend("postgres"))
-                        .setExistedBeforeCatalog(true)
                         .build()));
         assertTrue(existingStorageError.getMessage().contains("namespace is required"));
 
@@ -134,255 +126,6 @@ class AdminClientTest {
 
         OrisunException nullNameError = assertThrows(OrisunException.class, () -> client.getBoundary((String) null));
         assertTrue(nullNameError.getMessage().contains("Boundary name is required"));
-    }
-
-    @Test
-    void testCreateUser() throws Exception {
-        // Prepare test data
-        CreateUserRequest request = CreateUserRequest.newBuilder()
-                .setName("John Doe")
-                .setUsername("johndoe")
-                .setPassword("password123")
-                .addRoles("admin")
-                .build();
-
-        // Configure mock response
-        AdminUser mockUser = AdminUser.newBuilder()
-                .setUserId("user-123")
-                .setName("John Doe")
-                .setUsername("johndoe")
-                .addRoles("admin")
-                .setCreatedAt(Timestamp.newBuilder().setSeconds(Instant.now().getEpochSecond()).build())
-                .setUpdatedAt(Timestamp.newBuilder().setSeconds(Instant.now().getEpochSecond()).build())
-                .build();
-        mockService.setNextCreateUserResponse(CreateUserResponse.newBuilder().setUser(mockUser).build());
-
-        // Execute test
-        AdminUser result = client.createUser(request);
-
-        // Verify results
-        assertNotNull(result);
-        assertEquals("user-123", result.getUserId());
-        assertEquals("John Doe", result.getName());
-        assertEquals("johndoe", result.getUsername());
-        assertEquals(1, result.getRolesCount());
-        assertEquals("admin", result.getRoles(0));
-        assertEquals(request, mockService.getLastCreateUserRequest());
-    }
-
-    @Test
-    void testCreateUserWithValidation() {
-        // Test validation with invalid request
-        CreateUserRequest invalidRequest = CreateUserRequest.newBuilder()
-                .setName("John Doe")
-                .setUsername("johndoe")
-                .setPassword("short") // Invalid: password too short
-                .build();
-
-        // Execute and verify exception
-        OrisunException exception = assertThrows(OrisunException.class, () -> {
-            client.createUser(invalidRequest);
-        });
-
-        assertTrue(exception.getMessage().contains("Password must be at least 8 characters"));
-        assertEquals("createUser", exception.getContext("operation"));
-    }
-
-    @Test
-    void testDeleteUser() throws Exception {
-        // Prepare test data
-        String userId = java.util.UUID.randomUUID().toString();
-        DeleteUserRequest request = DeleteUserRequest.newBuilder()
-                .setUserId(userId)
-                .build();
-
-        // Configure mock response
-        mockService.setNextDeleteUserResponse(DeleteUserResponse.newBuilder().setSuccess(true).build());
-
-        // Execute test
-        boolean result = client.deleteUser(request);
-
-        // Verify results
-        assertTrue(result);
-        assertEquals(request, mockService.getLastDeleteUserRequest());
-    }
-
-    @Test
-    void testDeleteUserWithValidation() {
-        // Test validation with invalid request
-        DeleteUserRequest invalidRequest = DeleteUserRequest.newBuilder()
-                .setUserId("invalid-uuid") // Invalid: not a valid UUID
-                .build();
-
-        // Execute and verify exception
-        OrisunException exception = assertThrows(OrisunException.class, () -> {
-            client.deleteUser(invalidRequest);
-        });
-
-        assertTrue(exception.getMessage().contains("Invalid user ID format"));
-        assertEquals("deleteUser", exception.getContext("operation"));
-    }
-
-    @Test
-    void testChangePassword() throws Exception {
-        // Prepare test data
-        String userId = java.util.UUID.randomUUID().toString();
-        ChangePasswordRequest request = ChangePasswordRequest.newBuilder()
-                .setUserId(userId)
-                .setCurrentPassword("oldpassword")
-                .setNewPassword("newpassword123")
-                .build();
-
-        // Configure mock response
-        mockService.setNextChangePasswordResponse(ChangePasswordResponse.newBuilder().setSuccess(true).build());
-
-        // Execute test
-        boolean result = client.changePassword(request);
-
-        // Verify results
-        assertTrue(result);
-        assertEquals(request, mockService.getLastChangePasswordRequest());
-    }
-
-    @Test
-    void testChangePasswordWithValidation() {
-        // Test validation with invalid request - same passwords
-        String userId = java.util.UUID.randomUUID().toString();
-        ChangePasswordRequest invalidRequest = ChangePasswordRequest.newBuilder()
-                .setUserId(userId)
-                .setCurrentPassword("password123")
-                .setNewPassword("password123") // Invalid: same as current
-                .build();
-
-        // Execute and verify exception
-        OrisunException exception = assertThrows(OrisunException.class, () -> {
-            client.changePassword(invalidRequest);
-        });
-
-        assertTrue(exception.getMessage().contains("New password must be different from current password"));
-        assertEquals("changePassword", exception.getContext("operation"));
-    }
-
-    @Test
-    void testListUsers() throws Exception {
-        // Prepare test data
-        ListUsersRequest request = ListUsersRequest.newBuilder().build();
-
-        // Configure mock response
-        List<AdminUser> mockUsers = List.of(
-                AdminUser.newBuilder()
-                        .setUserId("user-1")
-                        .setName("User One")
-                        .setUsername("user1")
-                        .addRoles("admin")
-                        .build(),
-                AdminUser.newBuilder()
-                        .setUserId("user-2")
-                        .setName("User Two")
-                        .setUsername("user2")
-                        .addRoles("user")
-                        .build()
-        );
-        mockService.setNextListUsersResponse(ListUsersResponse.newBuilder().addAllUsers(mockUsers).build());
-
-        // Execute test
-        List<AdminUser> result = client.listUsers(request);
-
-        // Verify results
-        assertNotNull(result);
-        assertEquals(2, result.size());
-        assertEquals("user-1", result.get(0).getUserId());
-        assertEquals("User One", result.get(0).getName());
-        assertEquals("user1", result.get(0).getUsername());
-        assertEquals("user-2", result.get(1).getUserId());
-    }
-
-    @Test
-    void testListUsersConvenience() throws Exception {
-        // Configure mock response
-        mockService.setNextListUsersResponse(ListUsersResponse.newBuilder().addAllUsers(List.of()).build());
-
-        // Execute test using convenience method
-        List<AdminUser> result = client.listUsers();
-
-        // Verify results
-        assertNotNull(result);
-        assertEquals(0, result.size());
-    }
-
-    @Test
-    void testValidateCredentials() throws Exception {
-        // Prepare test data
-        ValidateCredentialsRequest request = ValidateCredentialsRequest.newBuilder()
-                .setUsername("johndoe")
-                .setPassword("password123")
-                .build();
-
-        // Configure mock response
-        AdminUser mockUser = AdminUser.newBuilder()
-                .setUserId("user-123")
-                .setName("John Doe")
-                .setUsername("johndoe")
-                .build();
-        mockService.setNextValidateCredentialsResponse(
-                ValidateCredentialsResponse.newBuilder()
-                        .setSuccess(true)
-                        .setUser(mockUser)
-                        .build()
-        );
-
-        // Execute test
-        ValidateCredentialsResponse result = client.validateCredentials(request);
-
-        // Verify results
-        assertNotNull(result);
-        assertTrue(result.getSuccess());
-        assertEquals("user-123", result.getUser().getUserId());
-        assertEquals(request, mockService.getLastValidateCredentialsRequest());
-    }
-
-    @Test
-    void testValidateCredentialsWithValidation() {
-        // Test validation with invalid request
-        ValidateCredentialsRequest invalidRequest = ValidateCredentialsRequest.newBuilder()
-                .setUsername("johndoe")
-                // Missing password
-                .build();
-
-        // Execute and verify exception
-        OrisunException exception = assertThrows(OrisunException.class, () -> {
-            client.validateCredentials(invalidRequest);
-        });
-
-        assertTrue(exception.getMessage().contains("Password is required"));
-        assertEquals("validateCredentials", exception.getContext("operation"));
-    }
-
-    @Test
-    void testGetUserCount() throws Exception {
-        // Prepare test data
-        GetUserCountRequest request = GetUserCountRequest.newBuilder().build();
-
-        // Configure mock response
-        mockService.setNextGetUserCountResponse(GetUserCountResponse.newBuilder().setCount(42).build());
-
-        // Execute test
-        long result = client.getUserCount(request);
-
-        // Verify results
-        assertEquals(42, result);
-    }
-
-    @Test
-    void testGetUserCountConvenience() throws Exception {
-        // Configure mock response
-        mockService.setNextGetUserCountResponse(GetUserCountResponse.newBuilder().setCount(100).build());
-
-        // Execute test using convenience method
-        long result = client.getUserCount();
-
-        // Verify results
-        assertEquals(100, result);
     }
 
     @Test
@@ -436,23 +179,11 @@ class AdminClientTest {
     private static class MockAdminService extends AdminGrpc.AdminImplBase {
         private CreateBoundaryRequest lastCreateBoundaryRequest;
         private GetBoundaryRequest lastGetBoundaryRequest;
-        private CreateUserRequest lastCreateUserRequest;
-        private DeleteUserRequest lastDeleteUserRequest;
-        private ChangePasswordRequest lastChangePasswordRequest;
-        private ListUsersRequest lastListUsersRequest;
-        private ValidateCredentialsRequest lastValidateCredentialsRequest;
-        private GetUserCountRequest lastGetUserCountRequest;
         private GetEventCountRequest lastGetEventCountRequest;
 
         private CreateBoundaryResponse nextCreateBoundaryResponse;
         private ListBoundariesResponse nextListBoundariesResponse;
         private GetBoundaryResponse nextGetBoundaryResponse;
-        private CreateUserResponse nextCreateUserResponse;
-        private DeleteUserResponse nextDeleteUserResponse;
-        private ChangePasswordResponse nextChangePasswordResponse;
-        private ListUsersResponse nextListUsersResponse;
-        private ValidateCredentialsResponse nextValidateCredentialsResponse;
-        private GetUserCountResponse nextGetUserCountResponse;
         private GetEventCountResponse nextGetEventCountResponse;
 
         void setNextCreateBoundaryResponse(CreateBoundaryResponse response) {
@@ -467,30 +198,6 @@ class AdminClientTest {
             this.nextGetBoundaryResponse = response;
         }
 
-        void setNextCreateUserResponse(CreateUserResponse response) {
-            this.nextCreateUserResponse = response;
-        }
-
-        void setNextDeleteUserResponse(DeleteUserResponse response) {
-            this.nextDeleteUserResponse = response;
-        }
-
-        void setNextChangePasswordResponse(ChangePasswordResponse response) {
-            this.nextChangePasswordResponse = response;
-        }
-
-        void setNextListUsersResponse(ListUsersResponse response) {
-            this.nextListUsersResponse = response;
-        }
-
-        void setNextValidateCredentialsResponse(ValidateCredentialsResponse response) {
-            this.nextValidateCredentialsResponse = response;
-        }
-
-        void setNextGetUserCountResponse(GetUserCountResponse response) {
-            this.nextGetUserCountResponse = response;
-        }
-
         void setNextGetEventCountResponse(GetEventCountResponse response) {
             this.nextGetEventCountResponse = response;
         }
@@ -501,30 +208,6 @@ class AdminClientTest {
 
         GetBoundaryRequest getLastGetBoundaryRequest() {
             return lastGetBoundaryRequest;
-        }
-
-        CreateUserRequest getLastCreateUserRequest() {
-            return lastCreateUserRequest;
-        }
-
-        DeleteUserRequest getLastDeleteUserRequest() {
-            return lastDeleteUserRequest;
-        }
-
-        ChangePasswordRequest getLastChangePasswordRequest() {
-            return lastChangePasswordRequest;
-        }
-
-        ListUsersRequest getLastListUsersRequest() {
-            return lastListUsersRequest;
-        }
-
-        ValidateCredentialsRequest getLastValidateCredentialsRequest() {
-            return lastValidateCredentialsRequest;
-        }
-
-        GetUserCountRequest lastGetUserCountRequest() {
-            return lastGetUserCountRequest;
         }
 
         GetEventCountRequest getLastGetEventCountRequest() {
@@ -548,48 +231,6 @@ class AdminClientTest {
         public void getBoundary(GetBoundaryRequest request, StreamObserver<GetBoundaryResponse> responseObserver) {
             lastGetBoundaryRequest = request;
             responseObserver.onNext(nextGetBoundaryResponse);
-            responseObserver.onCompleted();
-        }
-
-        @Override
-        public void createUser(CreateUserRequest request, StreamObserver<CreateUserResponse> responseObserver) {
-            lastCreateUserRequest = request;
-            responseObserver.onNext(nextCreateUserResponse);
-            responseObserver.onCompleted();
-        }
-
-        @Override
-        public void deleteUser(DeleteUserRequest request, StreamObserver<DeleteUserResponse> responseObserver) {
-            lastDeleteUserRequest = request;
-            responseObserver.onNext(nextDeleteUserResponse);
-            responseObserver.onCompleted();
-        }
-
-        @Override
-        public void changePassword(ChangePasswordRequest request, StreamObserver<ChangePasswordResponse> responseObserver) {
-            lastChangePasswordRequest = request;
-            responseObserver.onNext(nextChangePasswordResponse);
-            responseObserver.onCompleted();
-        }
-
-        @Override
-        public void listUsers(ListUsersRequest request, StreamObserver<ListUsersResponse> responseObserver) {
-            lastListUsersRequest = request;
-            responseObserver.onNext(nextListUsersResponse);
-            responseObserver.onCompleted();
-        }
-
-        @Override
-        public void validateCredentials(ValidateCredentialsRequest request, StreamObserver<ValidateCredentialsResponse> responseObserver) {
-            lastValidateCredentialsRequest = request;
-            responseObserver.onNext(nextValidateCredentialsResponse);
-            responseObserver.onCompleted();
-        }
-
-        @Override
-        public void getUserCount(GetUserCountRequest request, StreamObserver<GetUserCountResponse> responseObserver) {
-            lastGetUserCountRequest = request;
-            responseObserver.onNext(nextGetUserCountResponse);
             responseObserver.onCompleted();
         }
 

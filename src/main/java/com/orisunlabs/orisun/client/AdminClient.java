@@ -9,7 +9,7 @@ import java.util.*;
 import java.util.concurrent.TimeUnit;
 
 /**
- * Client for Orisun Admin service - handles user management and administrative operations
+ * Client for Orisun Admin service - handles boundary management and administrative operations
  */
 public class AdminClient implements AutoCloseable {
     private final ManagedChannel channel;
@@ -17,9 +17,6 @@ public class AdminClient implements AutoCloseable {
     private final AdminGrpc.AdminStub asyncStub;
     private final int defaultTimeoutSeconds;
     private final Logger logger;
-    private final TokenCache tokenCache;
-    private final String username;
-    private final String password;
 
     public static class Builder {
         private static final int DEFAULT_MAX_INBOUND_MESSAGE_SIZE = 100 * 1024 * 1024;
@@ -30,8 +27,6 @@ public class AdminClient implements AutoCloseable {
         private boolean useTls = false;
         private ManagedChannel channel;
         private String loadBalancingPolicy = "round_robin";
-        private String username;
-        private String password;
         private Logger logger;
         private boolean enableLogging = false;
         private DefaultLogger.LogLevel logLevel = DefaultLogger.LogLevel.INFO;
@@ -93,12 +88,6 @@ public class AdminClient implements AutoCloseable {
             return this;
         }
 
-        public Builder withBasicAuth(String username, String password) {
-            this.username = username;
-            this.password = password;
-            return this;
-        }
-
         public Builder withLogger(Logger logger) {
             this.logger = logger;
             return this;
@@ -154,9 +143,6 @@ public class AdminClient implements AutoCloseable {
                 clientLogger = Objects.requireNonNullElseGet(logger,
                         () -> new DefaultLogger(DefaultLogger.LogLevel.WARN));
             }
-
-            // Initialize token cache
-            TokenCache clientTokenCache = new TokenCache(clientLogger);
 
             if (this.channel == null) {
                 ManagedChannelBuilder<?> channelBuilder;
@@ -216,60 +202,11 @@ public class AdminClient implements AutoCloseable {
                             .maxInboundMessageSize(maxInboundMessageSize);
                     applyNettyTransportDefaults(channelBuilder);
 
-                    // Add authentication interceptor
-                    channelBuilder.intercept(new ClientInterceptor() {
-                        @Override
-                        public <ReqT, RespT> ClientCall<ReqT, RespT> interceptCall(
-                                MethodDescriptor<ReqT, RespT> method, CallOptions callOptions, Channel next) {
-
-                            return new ForwardingClientCall.SimpleForwardingClientCall<>(
-                                    next.newCall(method, callOptions)) {
-
-                                @Override
-                                public void start(Listener<RespT> responseListener, Metadata headers) {
-                                    final var metadata = clientTokenCache.createAuthMetadata(() ->
-                                            username != null && password != null ? "Basic " + java.util.Base64.getEncoder()
-                                                    .encodeToString((username + ":" + password).getBytes()) : null);
-
-                                    metadata.keys().forEach(key -> {
-                                        for (String value : Objects.requireNonNull(metadata
-                                                .getAll(Metadata.Key.of(key, Metadata.ASCII_STRING_MARSHALLER)))) {
-                                            headers.put(Metadata.Key.of(key, Metadata.ASCII_STRING_MARSHALLER), value);
-                                        }
-                                    });
-
-                                    super.start(new Listener<>() {
-                                        @Override
-                                        public void onHeaders(Metadata headers) {
-                                            clientTokenCache.extractAndCacheToken(headers);
-                                            responseListener.onHeaders(headers);
-                                        }
-
-                                        @Override
-                                        public void onMessage(RespT message) {
-                                            responseListener.onMessage(message);
-                                        }
-
-                                        @Override
-                                        public void onClose(Status status, Metadata trailers) {
-                                            responseListener.onClose(status, trailers);
-                                        }
-
-                                        @Override
-                                        public void onReady() {
-                                            responseListener.onReady();
-                                        }
-                                    }, headers);
-                                }
-                            };
-                        }
-                    });
-
                     this.channel = channelBuilder.build();
                 }
             }
 
-            return new AdminClient(this.channel, timeoutSeconds, clientLogger, clientTokenCache, username, password);
+            return new AdminClient(this.channel, timeoutSeconds, clientLogger);
         }
 
         private String createTargetString(List<ServerAddress> servers) {
@@ -314,14 +251,10 @@ public class AdminClient implements AutoCloseable {
         return new Builder();
     }
 
-    private AdminClient(ManagedChannel channel, int timeoutSeconds, Logger logger, TokenCache tokenCache,
-                       String username, String password) {
+    private AdminClient(ManagedChannel channel, int timeoutSeconds, Logger logger) {
         this.channel = channel;
         this.defaultTimeoutSeconds = timeoutSeconds;
         this.logger = logger;
-        this.tokenCache = tokenCache;
-        this.username = username;
-        this.password = password;
         this.blockingStub = AdminGrpc.newBlockingStub(channel);
         this.asyncStub = AdminGrpc.newStub(channel);
 
@@ -415,155 +348,7 @@ public class AdminClient implements AutoCloseable {
         return getBoundary(GetBoundaryRequest.newBuilder().setName(name).build());
     }
 
-    // User Management Operations
-
-    /**
-     * Create a new user
-     */
-    public AdminUser createUser(CreateUserRequest request) throws OrisunException {
-        AdminRequestValidator.validateCreateUserRequest(request);
-
-        logger.debug("Creating user with username: {}", request.getUsername());
-
-        try {
-            CreateUserResponse response = blockingStub
-                    .withDeadlineAfter(defaultTimeoutSeconds, TimeUnit.SECONDS)
-                    .createUser(request);
-
-            logger.info("Successfully created user with ID: {}", response.getUser().getUserId());
-            return response.getUser();
-
-        } catch (StatusRuntimeException e) {
-            throw handleException(e, "createUser");
-        }
-    }
-
-    /**
-     * Delete a user by ID
-     */
-    public boolean deleteUser(DeleteUserRequest request) throws OrisunException {
-        AdminRequestValidator.validateDeleteUserRequest(request);
-
-        logger.debug("Deleting user: {}", request.getUserId());
-
-        try {
-            DeleteUserResponse response = blockingStub
-                    .withDeadlineAfter(defaultTimeoutSeconds, TimeUnit.SECONDS)
-                    .deleteUser(request);
-
-            logger.info("Successfully deleted user: {}", request.getUserId());
-            return response.getSuccess();
-
-        } catch (StatusRuntimeException e) {
-            throw handleException(e, "deleteUser");
-        }
-    }
-
-    /**
-     * Change a user's password
-     */
-    public boolean changePassword(ChangePasswordRequest request) throws OrisunException {
-        AdminRequestValidator.validateChangePasswordRequest(request);
-
-        logger.debug("Changing password for user: {}", request.getUserId());
-
-        try {
-            ChangePasswordResponse response = blockingStub
-                    .withDeadlineAfter(defaultTimeoutSeconds, TimeUnit.SECONDS)
-                    .changePassword(request);
-
-            logger.info("Successfully changed password for user: {}", request.getUserId());
-            return response.getSuccess();
-
-        } catch (StatusRuntimeException e) {
-            throw handleException(e, "changePassword");
-        }
-    }
-
-    /**
-     * List all users
-     */
-    public List<AdminUser> listUsers(ListUsersRequest request) throws OrisunException {
-        AdminRequestValidator.validateListUsersRequest(request);
-
-        logger.debug("Listing all users");
-
-        try {
-            ListUsersResponse response = blockingStub
-                    .withDeadlineAfter(defaultTimeoutSeconds, TimeUnit.SECONDS)
-                    .listUsers(request);
-
-            logger.debug("Successfully retrieved {} users", response.getUsersCount());
-            return response.getUsersList();
-
-        } catch (StatusRuntimeException e) {
-            throw handleException(e, "listUsers");
-        }
-    }
-
-    /**
-     * List all users (convenience method with empty request)
-     */
-    public List<AdminUser> listUsers() throws OrisunException {
-        return listUsers(ListUsersRequest.newBuilder().build());
-    }
-
-    // Authentication Operations
-
-    /**
-     * Validate user credentials
-     */
-    public ValidateCredentialsResponse validateCredentials(ValidateCredentialsRequest request) throws OrisunException {
-        AdminRequestValidator.validateValidateCredentialsRequest(request);
-
-        logger.debug("Validating credentials for username: {}", request.getUsername());
-
-        try {
-            ValidateCredentialsResponse response = blockingStub
-                    .withDeadlineAfter(defaultTimeoutSeconds, TimeUnit.SECONDS)
-                    .validateCredentials(request);
-
-            if (response.getSuccess()) {
-                logger.info("Successfully validated credentials for user: {}", request.getUsername());
-            } else {
-                logger.warn("Failed to validate credentials for user: {}", request.getUsername());
-            }
-            return response;
-
-        } catch (StatusRuntimeException e) {
-            throw handleException(e, "validateCredentials");
-        }
-    }
-
     // Statistics Operations
-
-    /**
-     * Get total user count
-     */
-    public long getUserCount(GetUserCountRequest request) throws OrisunException {
-        AdminRequestValidator.validateGetUserCountRequest(request);
-
-        logger.debug("Getting user count");
-
-        try {
-            GetUserCountResponse response = blockingStub
-                    .withDeadlineAfter(defaultTimeoutSeconds, TimeUnit.SECONDS)
-                    .getUserCount(request);
-
-            logger.debug("User count: {}", response.getCount());
-            return response.getCount();
-
-        } catch (StatusRuntimeException e) {
-            throw handleException(e, "getUserCount");
-        }
-    }
-
-    /**
-     * Get total user count (convenience method with empty request)
-     */
-    public long getUserCount() throws OrisunException {
-        return getUserCount(GetUserCountRequest.newBuilder().build());
-    }
 
     /**
      * Get event count for a boundary
